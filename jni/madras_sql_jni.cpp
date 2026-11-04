@@ -80,7 +80,8 @@ JNIEXPORT void JNICALL Java_com_madras_sql_MadrasSqlNative_nativeSqlClose(
     delete AsHandle(handle_ptr);
 }
 
-static jobjectArray FlattenResult(JNIEnv *env, const query_result &r) {
+static jobjectArray FlattenResult(JNIEnv *env, query_result &r) {
+    r.read_all();  // an index lookup's batches (a cursor) all read
     std::vector<std::string> flat;
     flat.push_back(r.ok ? "1" : "0");
     flat.push_back(r.error);
