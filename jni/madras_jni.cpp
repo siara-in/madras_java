@@ -390,7 +390,7 @@ JNIEXPORT jlongArray JNICALL Java_com_madras_MadrasNative_nativeLookupRowIds(
 
     static_table_map *table_map = stm;
     bool is_col_trie = false;
-    if ((uint32_t) col_idx >= stm->get_pk_col_count() && col_enc == 'T') {
+    if ((uint32_t) col_idx >= stm->get_pk_col_count() && stm->has_value_trie((uint32_t) col_idx)) {  // T, H, P, V
         table_map = stm->get_col_table_map((uint32_t) col_idx);
         if (!table_map) {
             ThrowJavaException(env, "get_col_table_map returned null");
@@ -407,7 +407,7 @@ JNIEXPORT jlongArray JNICALL Java_com_madras_MadrasNative_nativeLookupRowIds(
         if (ctm + 1 > max_len) max_len = ctm + 1;
     }
 
-    if (col_enc == 'W') {
+    if (col_enc == 'W' || col_enc == 'E' || col_enc == 'N' || col_enc == 'F') {  // word indexes
         std::vector<uintxx_t> word_positions(value.size() + 1);
         splitter_result sr = get_dflt_word_splitter().split_into_words(
             (const uint8_t *) value.data(), value.size(), UINT32_MAX, word_positions.data());
@@ -419,7 +419,7 @@ JNIEXPORT jlongArray JNICALL Java_com_madras_MadrasNative_nativeLookupRowIds(
         for (size_t i = 0; i < sr.word_count; i++) {
             const char *word = value.data() + word_positions[i];
             size_t wlen = word_positions[i + 1] - word_positions[i];
-            stm->shortlist_word_records((uint32_t) col_idx, word, wlen, cb, &ctx);
+            stm->get_value_retriever((uint32_t) col_idx)->list_rows_containing_word(word, wlen, false, false, cb, &ctx);
         }
         if (sr.word_count > 1) {
             std::sort(row_ids.begin(), row_ids.end());
@@ -508,14 +508,14 @@ JNIEXPORT jlongArray JNICALL Java_com_madras_MadrasNative_nativeRangeLookupRowId
     char data_type = stm->get_column_type((uint32_t) col_idx);
     std::vector<uint64_t> row_ids;
 
-    if (col_enc == 'W') {
-        ThrowJavaException(env, "Range lookups are not supported on word/phrase-indexed ('W') columns");
+    if (col_enc == 'W' || col_enc == 'E' || col_enc == 'N' || col_enc == 'F') {
+        ThrowJavaException(env, "Range lookups are not supported on word/phrase-indexed (W, E, N, F) columns");
         return env->NewLongArray(0);
     }
 
     static_table_map *table_map = stm;
     bool is_col_trie = false;
-    if ((uint32_t) col_idx >= stm->get_pk_col_count() && col_enc == 'T') {
+    if ((uint32_t) col_idx >= stm->get_pk_col_count() && stm->has_value_trie((uint32_t) col_idx)) {  // T, H, P, V
         table_map = stm->get_col_table_map((uint32_t) col_idx);
         if (!table_map) {
             ThrowJavaException(env, "get_col_table_map returned null");
