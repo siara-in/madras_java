@@ -444,32 +444,14 @@ JNIEXPORT jlongArray JNICALL Java_com_madras_MadrasNative_nativeLookupRowIds(
             row_ids.swap(verified);
         }
     } else {
-        std::vector<uint8_t> key(max_len);
-        uint32_t key_len = 0;
-        ConvertValueToKey(value, data_type, key.data(), key_len);
-
-        iter_ctx it_ctx;
-        it_ctx.init(table_map->get_max_key_len(), table_map->get_max_level());
-        std::vector<uint8_t> out_key_buf(max_len);
-        table_map->find_first(key.data(), key_len, it_ctx, true);
-        int out_key_len = table_map->next(it_ctx, out_key_buf.data());
-        while (out_key_len != -2) {
-            if ((uint32_t) out_key_len == key_len &&
-                memcmp(out_key_buf.data(), key.data(), key_len) == 0) {
-                uintxx_t row_id = table_map->leaf_rank1(it_ctx.node_path[it_ctx.cur_idx]);
-                if (is_col_trie) {
-                    struct ctx_t { std::vector<uint64_t> *ids; } rcc { &row_ids };
-                    auto cb = [](void *c, uintxx_t rid) -> bool {
-                        ((ctx_t *) c)->ids->push_back(rid);
-                        return false;
-                    };
-                    static_table_map::emit_rev_rids(table_map, row_id, cb, &rcc);
-                } else {
-                    row_ids.push_back(row_id);
-                }
-                out_key_len = table_map->next(it_ctx, out_key_buf.data());
-            } else break;
-        }
+        single_value key;
+        LiteralToValue(value, data_type, key);
+        struct ctx_t { std::vector<uint64_t> *ids; } rcc { &row_ids };
+        auto cb = [](void *c, uintxx_t rid) -> bool {
+            ((ctx_t *) c)->ids->push_back(rid);
+            return false;
+        };
+        stm->lookup_index(is_col_trie ? (size_t) col_idx : static_table_map::KEY_INDEX, &key.value, 1, cb, &rcc);
     }
 
     jlongArray result = env->NewLongArray((jsize) row_ids.size());
@@ -478,21 +460,9 @@ JNIEXPORT jlongArray JNICALL Java_com_madras_MadrasNative_nativeLookupRowIds(
 }
 
 /* ---------------------------------------------------------
-   Range lookup: lowerValue is required (seeds find_first); upperValue may
-   be null for an open-ended lower-bounded range (col > x / col >= x with no
-   upper limit). An open-ended UPPER-bounded-only range (col < x with no
-   lower limit) is NOT supported here -- there's no proven way to seek to
-   "the very beginning of the trie's key space" with this API, so that case
-   is left for the caller to handle via a full scan + client-side filter.
+   Range lookup: lowerValue is required; upperValue may be null for an
+   open-ended lower-bounded range (col > x / col >= x with no upper limit).
 --------------------------------------------------------- */
-
-static int CompareKeyPrefix(const uint8_t *a, size_t alen, const uint8_t *b, size_t blen) {
-    size_t n = std::min(alen, blen);
-    int c = memcmp(a, b, n);
-    if (c != 0) return c;
-    if (alen == blen) return 0;
-    return alen < blen ? -1 : 1;
-}
 
 JNIEXPORT jlongArray JNICALL Java_com_madras_MadrasNative_nativeRangeLookupRowIds(
         JNIEnv *env, jclass, jlong handle_ptr, jint col_idx,
@@ -532,48 +502,16 @@ JNIEXPORT jlongArray JNICALL Java_com_madras_MadrasNative_nativeRangeLookupRowId
         if (ctm + 1 > max_len) max_len = ctm + 1;
     }
 
-    std::vector<uint8_t> lower_key(max_len);
-    uint32_t lower_key_len = 0;
-    ConvertValueToKey(lower_value, data_type, lower_key.data(), lower_key_len);
-
-    std::vector<uint8_t> upper_key(max_len);
-    uint32_t upper_key_len = 0;
-    if (has_upper) {
-        ConvertValueToKey(upper_value, data_type, upper_key.data(), upper_key_len);
-    }
-
-    iter_ctx it_ctx;
-    it_ctx.init(table_map->get_max_key_len(), table_map->get_max_level());
-    std::vector<uint8_t> out_key_buf(max_len);
-    table_map->find_first(lower_key.data(), lower_key_len, it_ctx, true);
-    int out_key_len = table_map->next(it_ctx, out_key_buf.data());
-
-    while (out_key_len != -2) {
-        int cmp_lower = CompareKeyPrefix(out_key_buf.data(), (size_t) out_key_len, lower_key.data(), lower_key_len);
-        bool pass_lower = lower_inclusive ? (cmp_lower >= 0) : (cmp_lower > 0);
-
-        bool pass_upper = true;
-        if (has_upper) {
-            int cmp_upper = CompareKeyPrefix(out_key_buf.data(), (size_t) out_key_len, upper_key.data(), upper_key_len);
-            pass_upper = upper_inclusive ? (cmp_upper <= 0) : (cmp_upper < 0);
-            if (!pass_upper) break; // sorted iteration: once past the upper bound, nothing further can match
-        }
-
-        if (pass_lower && pass_upper) {
-            uintxx_t row_id = table_map->leaf_rank1(it_ctx.node_path[it_ctx.cur_idx]);
-            if (is_col_trie) {
-                struct ctx_t { std::vector<uint64_t> *ids; } rcc { &row_ids };
-                auto cb = [](void *c, uintxx_t rid) -> bool {
-                    ((ctx_t *) c)->ids->push_back(rid);
-                    return false;
-                };
-                static_table_map::emit_rev_rids(table_map, row_id, cb, &rcc);
-            } else {
-                row_ids.push_back(row_id);
-            }
-        }
-        out_key_len = table_map->next(it_ctx, out_key_buf.data());
-    }
+    single_value lower_key, upper_key;
+    LiteralToValue(lower_value, data_type, lower_key);
+    if (has_upper) LiteralToValue(upper_value, data_type, upper_key);
+    struct ctx_t { std::vector<uint64_t> *ids; } rcc { &row_ids };
+    auto cb = [](void *c, uintxx_t rid) -> bool {
+        ((ctx_t *) c)->ids->push_back(rid);
+        return false;
+    };
+    stm->lookup_index_range(is_col_trie ? (size_t) col_idx : static_table_map::KEY_INDEX, &lower_key.value, 1, lower_inclusive,
+                            has_upper ? &upper_key.value : nullptr, has_upper ? 1 : 0, upper_inclusive, cb, &rcc);
 
     jlongArray result = env->NewLongArray((jsize) row_ids.size());
     env->SetLongArrayRegion(result, 0, (jsize) row_ids.size(), (const jlong *) row_ids.data());
