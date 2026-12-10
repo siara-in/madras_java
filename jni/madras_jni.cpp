@@ -21,6 +21,7 @@
 #include "madras/dv1/common.hpp"
 #include "madras/dv1/reader/static_table_map.hpp"
 #include "madras/dv1/builder/madras_builder.hpp"
+#include "madras/dv1/builder/mdsi_writer.hpp"
 #include "madras_key_convert.hpp" // shared with madras_cli / Python bindings
 
 using namespace madras::dv1;
@@ -519,14 +520,14 @@ JNIEXPORT jlongArray JNICALL Java_com_madras_MadrasNative_nativeRangeLookupRowId
 }
 
 /* ===========================================================
-   Write path (madras::dv1::builder), for Spark CTAS / DataFrameWriter.
-   Mirrors the Python madras_builder_pybind.cpp bindings exactly, just via
-   JNI instead of pybind11 -- same builder constructor, append_vector calls,
-   insert_record loop for PK indexing, and build_and_write_all().
+   Write path (madras::dv1::mdsi_writer), for Spark CTAS / DataFrameWriter.
+   Mirrors the Python madras_builder_pybind.cpp bindings, just via JNI
+   instead of pybind11: a column at a time through append_column_data, then
+   finish() (primary keys composed from the key columns by the writer).
 =========================================================== */
 
 struct WriterHandle {
-    std::unique_ptr<madras::dv1::builder> bldr;
+    std::unique_ptr<madras::dv1::mdsi_writer> writer;
     std::vector<char> dt_codes;
     std::vector<char> enc_codes;
     size_t col_count = 0;
@@ -563,12 +564,18 @@ JNIEXPORT jlong JNICALL Java_com_madras_MadrasNative_nativeOpenWriter(
     handle->enc_codes.push_back('\0');
 
     try {
-        handle->bldr = std::unique_ptr<madras::dv1::builder>(new madras::dv1::builder(
-            path.c_str(), names_csv.c_str(), (int) ncols,
-            handle->dt_codes.data(), handle->enc_codes.data(), "0", 0, handle->pk_col_count));
+        madras::dv1::mdsi_schema schema;
+        schema.column_names = names_csv;
+        schema.types = dt_codes_str;
+        schema.encodings = enc_codes_str;
+        schema.configs = "0";  // as before: the first column's level, the rest the builder's default
+        schema.pk_col_count = handle->pk_col_count;
+        handle->writer.reset(new madras::dv1::mdsi_writer(path.c_str(), schema, madras::dv1::mdsi_writer_opts()));
+        if (handle->writer->is_failed())
+            throw std::runtime_error("could not create the file");
     } catch (const std::exception &e) {
         delete handle;
-        ThrowJavaException(env, (std::string("Failed to create builder for ") + path + ": " + e.what()).c_str());
+        ThrowJavaException(env, (std::string("Failed to create writer for ") + path + ": " + e.what()).c_str());
         return 0;
     }
     return reinterpret_cast<jlong>(handle);
@@ -588,18 +595,17 @@ JNIEXPORT void JNICALL Java_com_madras_MadrasNative_nativeWriteNumericColumn(
         if (is_null[i]) validity[i / 64] &= ~(1ULL << (i % 64));
     }
 
-    auto *col_tbl_bldr = h->bldr->get_col_table_bldr();
     if (dt == MST_INT || dt == MST_DATE) {
         std::vector<int32_t> buf(n);
         for (jsize i = 0; i < n; i++) buf[i] = (int32_t) values[i];
-        col_tbl_bldr->append_vector((int) col_idx, buf.data(), validity.data(), (size_t) n);
+        h->writer->append_column_data((size_t) col_idx, buf.data(), validity.data(), (size_t) n);
     } else if (dt == MST_BIGINT || (dt >= MST_TIME && dt <= MST_TIMESTAMP_SEC)) {
         std::vector<int64_t> buf(n);
         for (jsize i = 0; i < n; i++) buf[i] = (int64_t) values[i];
-        col_tbl_bldr->append_vector((int) col_idx, buf.data(), validity.data(), (size_t) n);
+        h->writer->append_column_data((size_t) col_idx, buf.data(), validity.data(), (size_t) n);
     } else if (dt == MST_DECV || (dt >= MST_DEC0 && dt <= MST_DEC9)) {
         std::vector<double> buf(values, values + n);
-        col_tbl_bldr->append_vector((int) col_idx, buf.data(), validity.data(), (size_t) n);
+        h->writer->append_column_data((size_t) col_idx, buf.data(), validity.data(), (size_t) n);
     } else {
         env->ReleaseDoubleArrayElements(jvalues, values, JNI_ABORT);
         env->ReleaseBooleanArrayElements(jis_null, is_null, JNI_ABORT);
@@ -634,34 +640,16 @@ JNIEXPORT void JNICALL Java_com_madras_MadrasNative_nativeWriteTextColumn(
         if (item != nullptr) env->DeleteLocalRef(item);
     }
 
-    auto *col_tbl_bldr = h->bldr->get_col_table_bldr();
-    col_tbl_bldr->append_vector((int) col_idx, views.data(), validity.data(), (size_t) n);
+    h->writer->append_column_data((size_t) col_idx, views.data(), validity.data(), (size_t) n);
 }
 
 JNIEXPORT void JNICALL Java_com_madras_MadrasNative_nativeFinishWriter(
         JNIEnv *env, jclass, jlong handle_ptr) {
     auto *h = AsWriterHandle(handle_ptr);
-    try {
-        if (h->pk_col_count > 0) {
-            auto *col_tbl_bldr = h->bldr->get_col_table_bldr();
-            uintxx_t rec_count = col_tbl_bldr->get_record_count();
-            std::vector<madras::dv1::col_value> col_vals(h->col_count);
-            std::vector<uint8_t> valids(h->col_count);
-            for (uintxx_t row = 0; row < rec_count; row++) {
-                for (size_t c = 0; c < h->col_count; c++) {
-                    madras::dv1::column_storage *col = col_tbl_bldr->get_data(c);
-                    col_vals[c] = col->get_col_value(row);
-                    valids[c] = (*col->get_null_bv())[row] ? 0 : 1;
-                }
-                h->bldr->insert_record(col_vals.data(), valids.data(), row, false);
-            }
-        }
-        h->bldr->build_and_write_all();
-    } catch (const std::exception &e) {
-        ThrowJavaException(env, (std::string("build_and_write_all failed: ") + e.what()).c_str());
-        return;
-    }
+    bool is_written = h->writer->finish();
     delete h;
+    if (!is_written)
+        ThrowJavaException(env, "finish failed (see the output above)");
 }
 
 JNIEXPORT void JNICALL Java_com_madras_MadrasNative_nativeAbortWriter(

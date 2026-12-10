@@ -43,13 +43,10 @@ class MadrasDataWriter implements DataWriter<InternalRow> {
             char enc = MadrasWriteSchemaUtil.defaultEncodingFor(dt, false);
             specs.add(new MadrasWriter.ColumnSpec(fields[i].name(), dt, enc, false));
         }
-        // NOTE: no primary-key support wired up here yet -- PK columns
-        // require rows to be indexed in the exact insert order (see
-        // MadrasWriter.finish()'s row-by-row insert_record loop), which is
-        // straightforward to add but was left out of this pass since CTAS
-        // callers rarely need it for arbitrary query results. Extend
-        // ColumnSpec construction above (isPk=true for the desired leading
-        // columns) if PK support is needed.
+        // NOTE: no primary-key support wired up here yet -- the native
+        // writer composes keys from the leading key columns, so it needs
+        // only isPk=true on those ColumnSpecs (and the key columns first);
+        // left out of this pass since CTAS callers rarely need it.
         this.writer = new MadrasWriter(path, tableNameFromPath(path), specs);
 
         this.colBuffers = new ArrayList<>(fields.length);
