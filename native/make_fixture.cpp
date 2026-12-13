@@ -1,5 +1,6 @@
 // make_fixture.cpp -- writes a small, real .mdsi file for end-to-end testing
 // of the JNI layer, using madras::dv1::mdsi_writer.
+// Usage: make_fixture [out_file]  (default: fixture.mdsi)
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -8,7 +9,9 @@
 
 using namespace madras::dv1;
 
-int main() {
+int main(int argc, char *argv[]) {
+    const char *out_file = argc > 1 ? argv[1] : "fixture.mdsi";
+
     // 3 columns: id (INT, PK), name (TEXT, trie-indexed), score (DOUBLE)
     const char *names = "fixture,id,name,score";
     char col_types[4]    = { MST_INT, MST_TEXT, MST_DECV, '\0' };
@@ -20,7 +23,7 @@ int main() {
     schema.encodings = col_encodings;
     schema.configs = "000";
     schema.pk_col_count = 1;
-    mdsi_writer writer("/home/claude/build/fixture.mdsi", schema, mdsi_writer_opts());
+    mdsi_writer writer(out_file, schema, mdsi_writer_opts());
 
     int32_t ids[5]     = {1, 2, 3, 4, 5};
     double scores[5]   = {1.5, 2.5, 3.5, 4.5, 5.5};
@@ -40,6 +43,6 @@ int main() {
     // the primary key (id) is composed from its column by the writer
     if (!writer.finish())
         return 1;
-    printf("Fixture written: /home/claude/build/fixture.mdsi (%llu rows)\n", (unsigned long long) rec_count);
+    printf("Fixture written: %s (%llu rows)\n", out_file, (unsigned long long) rec_count);
     return 0;
 }
