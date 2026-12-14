@@ -26,11 +26,11 @@ struct SqlHandle {
 };
 
 // A prepared statement needs to remember which connection's engine it
-// belongs to -- sql::query_plan itself has no back-reference, and
+// belongs to -- prepared_query itself has no back-reference, and
 // execute_prepared() is a method on engine, not a free function.
 struct PreparedHandle {
     SqlHandle *owner;
-    sql::query_plan *plan;
+    prepared_query *plan;
 };
 
 static SqlHandle *AsHandle(jlong ptr) {
@@ -116,20 +116,16 @@ JNIEXPORT jobjectArray JNICALL Java_com_madras_sql_MadrasSqlNative_nativeSqlExec
     return FlattenResult(env, r);
 }
 
-// Parses and plans the SQL ONCE, returning an opaque handle for repeated
-// bind-and-execute calls (nativeSqlExecutePrepared) that skip re-parsing
-// and re-planning entirely -- this is what actually speeds up repeated
-// point queries with different literal values, unlike substituting values
-// into SQL text and calling nativeSqlExecute() every time (which still
-// re-parses and re-plans from scratch each call). Throws on a SQL parse
-// or planning error (e.g. an unsupported WHERE clause shape) rather than
-// returning a handle that would fail on every execute.
+// Parses the SQL ONCE, returning an opaque handle for repeated
+// bind-and-execute calls (nativeSqlExecutePrepared), each planned with its
+// values but not parsed again. Throws on a SQL parse error; a planning
+// error (e.g. an unknown column) is the execute's result.
 JNIEXPORT jlong JNICALL Java_com_madras_sql_MadrasSqlNative_nativeSqlPrepare(
         JNIEnv *env, jclass, jlong handle_ptr, jstring jsql) {
     auto *h = AsHandle(handle_ptr);
     std::string sql = JStringToStd(env, jsql);
     std::string error;
-    sql::query_plan *plan = h->eng.prepare(sql, error);
+    prepared_query *plan = h->eng.prepare(sql, error);
     if (plan == nullptr) {
         ThrowJavaException(env, error.c_str());
         return 0;
